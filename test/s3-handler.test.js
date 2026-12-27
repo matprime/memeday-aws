@@ -371,3 +371,60 @@ test("S3Handler: a valid JPEG passes the magic-bytes check as .jpg and .jpeg and
     assert.strictEqual(updates[0].ExpressionAttributeValues[":screening"], "screening");
   }
 });
+
+// --- phone JPEGs (KAN-110) ---
+
+test("S3Handler: a phone JPEG with a harmless SOS header fault is re-encoded", async () => {
+  const sharp = require("sharp");
+  const jpeg = await solidImage("jpeg");
+  // SOS segment: FF DA, 2-byte length, component count, 2 bytes per component,
+  // then start and end of spectral selection.
+  const sos = jpeg.indexOf(Buffer.from([0xff, 0xda]));
+  jpeg[sos + 6 + 2 * jpeg[sos + 4]] = 0;
+  await assert.rejects(sharp(jpeg).toBuffer(), /Invalid SOS parameters/);
+
+  const { updates, deletes, puts } = await runUpload("uploads/test-user/phone-jpeg.jpg", jpeg);
+
+  assert.strictEqual(puts.length, 1);
+  assert.strictEqual(deletes.length, 0);
+  assert.strictEqual(updates[0].ExpressionAttributeValues[":screening"], "screening");
+});
+
+test("S3Handler: a truncated JPEG is rejected instead of left pending", async () => {
+  const jpeg = (await solidImage("jpeg")).subarray(0, -200);
+  const key = "uploads/test-user/truncated-jpeg.jpg";
+
+  const originalError = console.error;
+  console.error = () => {};
+  let result;
+  try {
+    result = await runUpload(key, jpeg);
+  } finally {
+    console.error = originalError;
+  }
+  const { updates, deletes, puts } = result;
+
+  assert.strictEqual(puts.length, 0);
+  assert.deepStrictEqual(deletes, [key]);
+  assert.strictEqual(updates[0].ExpressionAttributeValues[":rejected"], "rejected");
+  assert.strictEqual(
+    updates[0].ExpressionAttributeValues[":reason"],
+    "We couldn't read this image. Please try a different one."
+  );
+});
+
+test("S3Handler: EXIF orientation is applied before EXIF is stripped", async () => {
+  const sharp = require("sharp");
+  const jpeg = await sharp({
+    create: { width: 600, height: 900, channels: 3, background: { r: 10, g: 20, b: 30 } },
+  })
+    .jpeg()
+    .withMetadata({ orientation: 6 })
+    .toBuffer();
+
+  const { puts } = await runUpload("uploads/test-user/rotated-jpeg.jpg", jpeg);
+
+  assert.strictEqual(puts.length, 1);
+  const { width, height } = await sharp(puts[0].Body).metadata();
+  assert.deepStrictEqual({ width, height }, { width: 900, height: 600 });
+});
