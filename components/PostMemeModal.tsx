@@ -60,7 +60,7 @@ export function PostMemeModal({ onClose }: Props) {
     return () => URL.revokeObjectURL(objectUrl);
   }, [selectedImage]);
 
-  const handleFile = (file: File | null) => {
+  const handleFile = async (file: File | null) => {
     if (!file) return;
     const validTypes = ["image/png", "image/jpeg"];
     if (!validTypes.includes(file.type)) {
@@ -71,12 +71,20 @@ export function PostMemeModal({ onClose }: Props) {
       addToast("Image is too large. Maximum size is 10MB.", "error");
       return;
     }
-    setSelectedImage(file);
+    // Copy the bytes now: Android can hand over a file whose source changes
+    // before it is sent, and Chrome then aborts the upload.
+    try {
+      const bytes = await file.arrayBuffer();
+      setSelectedImage(new File([bytes], file.name, { type: file.type }));
+    } catch {
+      addToast("Could not read this picture. Please choose it again.", "error");
+    }
   };
 
-  const handleFileSelect = (event: React.ChangeEvent<HTMLInputElement>) => {
-    handleFile(event.target.files?.[0] ?? null);
-    event.target.value = "";
+  const handleFileSelect = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const input = event.target;
+    await handleFile(input.files?.[0] ?? null);
+    input.value = "";
   };
 
   const handleDrop = (e: React.DragEvent) => {
