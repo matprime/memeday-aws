@@ -5,7 +5,7 @@ import { usePathname } from "next/navigation";
 import { Flame, Trophy, TrendingUp, LayoutGrid, Plus, Mail, LogOut } from "lucide-react";
 import { WalletButton } from "./WalletButton";
 import { useWallet } from "@solana/wallet-adapter-react";
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { PostMemeModal } from "./PostMemeModal";
 import { EmailAuthModal } from "./EmailAuthModal";
 import { useAppStore } from "@/lib/store";
@@ -127,17 +127,28 @@ export function Navbar() {
 
         {/* Mobile nav */}
         <div className="md:hidden flex border-t border-border">
-          {NAV.map(({ href, label, icon: Icon }) => (
-            <Link
-              key={href}
-              href={href}
-              className={`flex-1 flex flex-col items-center gap-0.5 py-2 text-xs transition-colors ${
-                pathname === href ? "text-accent-light" : "text-gray-500"
-              }`}
-            >
-              <Icon size={18} />
-              {label}
-            </Link>
+          {NAV.map(({ href, label, icon: Icon }, i) => (
+            <Fragment key={href}>
+              {/* The header has no room for the Post button on phones, so it lives here below sm, where the header button is hidden. */}
+              {i === 2 && cognitoToken && (
+                <button
+                  onClick={() => setPostOpen(true)}
+                  className="sm:hidden flex-1 flex flex-col items-center gap-0.5 py-2 text-xs font-semibold text-accent-light transition-colors"
+                >
+                  <Plus size={18} />
+                  Post
+                </button>
+              )}
+              <Link
+                href={href}
+                className={`flex-1 flex flex-col items-center gap-0.5 py-2 text-xs transition-colors ${
+                  pathname === href ? "text-accent-light" : "text-gray-500"
+                }`}
+              >
+                <Icon size={18} />
+                {label}
+              </Link>
+            </Fragment>
           ))}
         </div>
       </nav>
