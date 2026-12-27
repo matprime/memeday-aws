@@ -47,6 +47,7 @@ const UNSCREENABLE_FORMATS: Record<string, string> = {
 };
 
 const SCREENING_UNAVAILABLE_REASON = "We couldn't screen this image. Please try again.";
+const UNREADABLE_IMAGE_REASON = "We couldn't read this image. Please try a different one.";
 
 // Key format: uploads/<userId>/<pendingId>.<ext> (see app/api/upload-url).
 function pendingIdFromKey(key: string): string | null {
@@ -191,7 +192,21 @@ export const handler: S3Handler = async (event) => {
 
       // Strip EXIF (GPS, etc.) by re-encoding. sharp omits metadata by default
       // unless .withMetadata() is called, so this also normalizes the file.
-      const cleaned = await sharp(buffer).toFormat(expectedFormat as keyof FormatEnum).toBuffer();
+      // autoOrient applies the EXIF rotation before the tag is stripped.
+      // failOn "error": some phones, notably Samsung, write JPEGs with a
+      // harmless header fault that sharp refuses by default.
+      let cleaned;
+      try {
+        cleaned = await sharp(buffer, { failOn: "error" })
+          .autoOrient()
+          .toFormat(expectedFormat as keyof FormatEnum)
+          .toBuffer();
+      } catch (err) {
+        // Rejecting gives the client an answer instead of a poll timeout.
+        console.error(`Failed to re-encode ${key}:`, err);
+        await reject(key, pendingId, UNREADABLE_IMAGE_REASON);
+        continue;
+      }
       await s3.send(
         new PutObjectCommand({
           Bucket: BUCKET,
