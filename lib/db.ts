@@ -641,6 +641,41 @@ export async function voteMeme(memeId: string, userId: string): Promise<boolean>
   return true;
 }
 
+// KAN-111: one marker per channel and meme, written before queueing to Buffer.
+// The condition makes the claim atomic, so overlapping cron runs cannot both
+// queue. No expiresAt: a meme is posted at most once per channel, ever.
+export async function claimBufferPost(channelId: string, memeId: string): Promise<boolean> {
+  try {
+    await dynamo.send(
+      new PutCommand({
+        TableName: TABLE,
+        Item: {
+          PK: `BUFFERPOST#${channelId}`,
+          SK: `MEME#${memeId}`,
+          createdAt: new Date().toISOString(),
+        },
+        ConditionExpression: "attribute_not_exists(PK)",
+      })
+    );
+  } catch (err) {
+    if ((err as { name?: string })?.name === "ConditionalCheckFailedException") {
+      return false;
+    }
+    throw err;
+  }
+  return true;
+}
+
+// Lets the next run retry a meme whose queueing failed.
+export async function releaseBufferPost(channelId: string, memeId: string): Promise<void> {
+  await dynamo.send(
+    new DeleteCommand({
+      TableName: TABLE,
+      Key: { PK: `BUFFERPOST#${channelId}`, SK: `MEME#${memeId}` },
+    })
+  );
+}
+
 export async function upsertUser(user: {
   userId: string;
   email?: string;

@@ -1,6 +1,6 @@
 import { createHash, timingSafeEqual } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { getMemeOfDay } from "@/lib/db";
+import { claimBufferPost, getMemeOfDay, releaseBufferPost } from "@/lib/db";
 import { metadataBaseUrl } from "@/lib/metadata-url";
 import {
   buildPostText,
@@ -11,8 +11,9 @@ import {
 
 // Daily Vercel Cron (vercel.json, 08:00 UTC). It only QUEUES the Meme of the
 // Day in Buffer; Buffer publishes it to X at each channel's own queue slot.
-// Nothing is written to DynamoDB: "did we already post this meme" is answered
-// by reading the channel's latest post back from Buffer.
+// "Did we already post this meme" is answered by a DynamoDB marker per channel
+// and meme (KAN-111). Reading the channel's latest post back from Buffer is
+// only a fallback for memes queued before the marker existed.
 
 interface ChannelResult {
   channelId: string;
@@ -45,14 +46,25 @@ function configError(message: string) {
 // stop the other.
 async function queueForChannel(
   channelId: string,
+  memeId: string,
   permalink: string,
   text: string,
   imageUrl: string
 ): Promise<ChannelResult> {
+  // Only a claim made by this run may be released: if the claim itself threw,
+  // the marker could belong to an earlier successful post.
+  let claimed = false;
   try {
+    claimed = await claimBufferPost(channelId, memeId);
+    if (!claimed) {
+      console.log(`buffer-motd: skipped_same_meme channel=${channelId}`);
+      return { channelId, result: "skipped_same_meme" };
+    }
     const organizationId = await getChannelOrganizationId(channelId);
     const lastText = await getLastPostText(organizationId, channelId);
     if (lastText?.includes(permalink)) {
+      // The marker stays, so the meme remains skipped once a newer post hides
+      // this one.
       console.log(`buffer-motd: skipped_same_meme channel=${channelId}`);
       return { channelId, result: "skipped_same_meme" };
     }
@@ -65,6 +77,14 @@ async function queueForChannel(
     // the API key cannot end up in the logs.
     const message = err instanceof Error ? err.message : String(err);
     console.error(`buffer-motd: error channel=${channelId}: ${message}`);
+    if (claimed) {
+      try {
+        await releaseBufferPost(channelId, memeId);
+      } catch (releaseErr) {
+        const releaseMessage = releaseErr instanceof Error ? releaseErr.message : String(releaseErr);
+        console.error(`buffer-motd: marker release failed channel=${channelId}: ${releaseMessage}`);
+      }
+    }
     return { channelId, result: "error", error: message };
   }
 }
@@ -110,7 +130,7 @@ export async function GET(request: NextRequest) {
 
   const results: ChannelResult[] = [];
   for (const channelId of channelIds) {
-    results.push(await queueForChannel(channelId, permalink, text, meme.imageUrl));
+    results.push(await queueForChannel(channelId, meme.id, permalink, text, meme.imageUrl));
   }
 
   const failed = results.some((r) => r.result === "error");

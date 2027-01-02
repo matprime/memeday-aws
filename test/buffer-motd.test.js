@@ -53,7 +53,7 @@ const MEME = {
 const PERMALINK = `${APP_URL}/meme/${MEME.id}`;
 const CHANNELS = ["chan-a", "chan-b"];
 
-const db = (globalThis.__bufferMotd ??= { meme: null, calls: 0 });
+const db = (globalThis.__bufferMotd ??= { meme: null, calls: 0, claims: new Set() });
 
 // Replaces global fetch for the whole file. Anything that is not one of the
 // three known Buffer operations throws, so a test can never reach a real API.
@@ -101,6 +101,7 @@ global.fetch = async (url, init) => {
 beforeEach(() => {
   db.meme = { ...MEME };
   db.calls = 0;
+  db.claims.clear();
   bufferCalls = [];
   lastPostText = {};
   createPostError = {};
@@ -375,4 +376,52 @@ test("buffer-motd: no meme of the day returns 200 with a no_meme result and queu
   assert.strictEqual(res.status, 200);
   assert.deepStrictEqual(await res.json(), { result: "no_meme" });
   assert.strictEqual(bufferCalls.length, 0);
+});
+
+// ---------------------------------------------------------------------------
+// Repeat posts (KAN-111)
+// ---------------------------------------------------------------------------
+
+const resultsOf = async (res) => (await res.json()).results.map((r) => r.result);
+const createdChannels = () => createCalls().map((c) => c.channelId).sort();
+const UNRELATED = "a promo post about something else";
+
+test("buffer-motd: the same meme is not queued again when an unrelated post is the newest", async () => {
+  await callCron();
+  bufferCalls = [];
+  lastPostText = { "chan-a": UNRELATED, "chan-b": UNRELATED };
+  const res = await callCron();
+  assert.strictEqual(res.status, 200);
+  assert.deepStrictEqual(await resultsOf(res), ["skipped_same_meme", "skipped_same_meme"]);
+  assert.strictEqual(createCalls().length, 0);
+});
+
+test("buffer-motd: two overlapping runs queue once per channel", async () => {
+  await Promise.all([callCron(), callCron()]);
+  assert.deepStrictEqual(createdChannels(), CHANNELS);
+});
+
+test("buffer-motd: a channel whose createPost failed is retried on the next run, and only that one", async () => {
+  createPostError = { "chan-a": "boom" };
+  assert.deepStrictEqual(await resultsOf(await callCron()), ["error", "queued"]);
+  bufferCalls = [];
+  createPostError = {};
+  assert.deepStrictEqual(await resultsOf(await callCron()), ["queued", "skipped_same_meme"]);
+  assert.deepStrictEqual(createdChannels(), ["chan-a"]);
+});
+
+test("buffer-motd: a meme already the newest Buffer post is skipped and stays skipped", async () => {
+  lastPostText = { "chan-a": `already there ${PERMALINK}`, "chan-b": `already there ${PERMALINK}` };
+  assert.deepStrictEqual(await resultsOf(await callCron()), ["skipped_same_meme", "skipped_same_meme"]);
+  lastPostText = { "chan-a": UNRELATED, "chan-b": UNRELATED };
+  assert.deepStrictEqual(await resultsOf(await callCron()), ["skipped_same_meme", "skipped_same_meme"]);
+  assert.strictEqual(createCalls().length, 0);
+});
+
+test("buffer-motd: a different meme on the next run is queued on both channels", async () => {
+  await callCron();
+  bufferCalls = [];
+  db.meme = { ...MEME, id: "99999999-8888-7777-6666-555555555555" };
+  assert.deepStrictEqual(await resultsOf(await callCron()), ["queued", "queued"]);
+  assert.deepStrictEqual(createdChannels(), CHANNELS);
 });
