@@ -259,6 +259,7 @@ and likes) retrievable in a single query.
 | NftMetadata | `NFTMETA#<id>` | `NFTMETA#<id>` | `nftMetaId`, `name`, `image_url`, `description`, `createdAt` |
 | BagsToken (KAN-29) | `USER#<creatorId>` | `TOKEN#<memeId>` | `memeId`, `tokenMint`, `symbol`\*\*, `name`\*\*, `partnerAttribution`, `verifiedAt`. Shares the User item's PK by design. Legacy rows exist at SK `TOKEN#PRIMARY` and `TOKEN#<mint>` with a boolean `partnerAttributed`; read back with `memeId` `""` and still shown on the profile |
 | RateLimit counter | `RATE#<identity>` | `<limitKey>#<windowStart>` | `requestCount`, `expiresAt` (TTL, window + 60s) |
+| Buffer post marker (KAN-111) | `BUFFERPOST#<channelId>` | `MEME#<memeId>` | `createdAt`. No TTL. Written and released by the `buffer-motd` cron route |
 | Feed item | `FEED#GLOBAL` | `<score padded to 15 digits>#<memeId>` | snapshot: `memeId`, `creatorId`, `s3Key`, `caption`, `score`, plus `GSI3PK`/`GSI3SK`. Written only by StreamHandler |
 | Leaderboard | `LEADERBOARD#GLOBAL` | `USER#<creatorId>` | `creatorId`, `memeCount`, incremented/decremented by StreamHandler |
 | Points award (KAN-101) | `POINTS#<earnerId>` | `AWARD#<ACTION>#<keys>` | `points`, `action`, `sourceId`, `week` (ISO week UTC of the source item's `createdAt`), `createdAt`, `qualifyingMemeId?` (referrals only). ACTION ∈ UPLOAD/RECEIVE_LIKE/GIVE_LIKE/GIVE_COMMENT/RECEIVE_COMMENT/REFERRAL. No TTL — a permanent ledger. Written only by StreamHandler, one `attribute_not_exists(PK)` Put per award, so a replayed Streams record can never double-award |
@@ -580,15 +581,22 @@ Buffer GraphQL API (`https://api.buffer.com`). Code: `vercel.json`,
 - Permalink: `<base>/meme/<id>`, base from `metadataBaseUrl()` in
   `lib/metadata-url.ts` (`NEXT_PUBLIC_APP_URL` when usable, else the request
   host). A base that is not `https://` logs an error and queues nothing.
-- Dedup via Buffer post history, no DB state. Before queueing, the route reads
-  that channel's most recently created post (statuses `sent` and `scheduled`)
-  and skips the channel if its text already contains this meme's permalink.
-  This is what stops the same top meme being posted on consecutive days, and
-  what makes a second run on the same day a no-op. It depends on Buffer
-  storing the link as written: link shortening must be OFF on both channels.
-  There is no duplicate-run lock and no missed-run recovery.
-- No DynamoDB reads beyond `getMemeOfDay()`, no writes, no new item types, no
-  GSI, no CDK or IAM change.
+- Dedup via a DynamoDB marker, `BUFFERPOST#<channelId>` / `MEME#<memeId>`
+  (KAN-111). Before queueing, the route writes it with
+  `attribute_not_exists(PK)`; if it already exists the channel is
+  `skipped_same_meme`. The marker has no TTL, so a meme is posted at most once
+  per channel, and two overlapping runs cannot both queue it. If queueing
+  fails after the claim, the route deletes the marker so the next run retries.
+  If that delete fails too, it is logged and the meme stays skipped on that
+  channel.
+- Fallback check: after claiming, the route reads that channel's most recently
+  created post (statuses `sent` and `scheduled`) and skips the channel, keeping
+  the marker, if its text already contains this meme's permalink. This covers
+  memes queued before the marker existed. It depends on Buffer storing the link
+  as written: link shortening must be OFF on both channels. There is no
+  missed-run recovery.
+- No GSI, CDK or IAM change: the runtime user already has `PutItem` and
+  `DeleteItem`, and StreamHandler ignores `BUFFERPOST#` items.
 - Post text: one of five fixed templates picked at random, then the permalink,
   then the two hashtags `#memes #Solana` (`POST_HASHTAGS`, kept to two because
   X recommends at most 2 per post). The caption is truncated with an ellipsis
